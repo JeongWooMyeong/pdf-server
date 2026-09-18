@@ -138,36 +138,30 @@ public class PdfRenderUtil {
             PdfFont font,
             float fontSize,
             float width
-    ){
+    ) {
 
-        StringBuilder result =
-                new StringBuilder();
+        StringBuilder result = new StringBuilder();
 
         float currentWidth = 0;
 
+        for (char ch : text.toCharArray()) {
 
-        // Konva 기준 한글 폭 보정
-        float charWidth = fontSize;
+            String str = String.valueOf(ch);
 
+            float charWidth =
+                    font.getWidth(str, fontSize);
 
-
-        for(char ch : text.toCharArray()){
-
-
-            if(currentWidth + charWidth > width){
+            if (currentWidth + charWidth > width) {
 
                 result.append("\n");
 
                 currentWidth = 0;
             }
 
-
             result.append(ch);
 
             currentWidth += charWidth;
-
         }
-
 
         return result.toString();
     }
