@@ -4,12 +4,15 @@ import com.itextpdf.io.image.ImageData;
 import com.itextpdf.io.image.ImageDataFactory;
 import com.itextpdf.kernel.pdf.PdfPage;
 import com.itextpdf.kernel.pdf.canvas.PdfCanvas;
+import com.itextpdf.layout.element.Image;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.net.URL;
 import java.util.Map;
 
+@Slf4j
 @Component
 public class PdfImageRenderer {
 
@@ -114,10 +117,18 @@ public class PdfImageRenderer {
         /*
          * 이미지 로드
          */
-        ImageData imageData =
-                ImageDataFactory.create(
-                        new URL(imageUrl)
-                );
+//        ImageData imageData =
+//                ImageDataFactory.create(
+//                        new URL(imageUrl)
+//                );
+        // 이미지 로드
+        ImageData imageData = loadImage(imageUrl);
+
+        // 이미지 로드 실패 시 해당 이미지 생략
+        if (imageData == null) {
+            return;
+        }
+
 
         /*
          * X 좌표
@@ -185,5 +196,16 @@ public class PdfImageRenderer {
                 x,
                 pdfY
         );
+    }
+
+    private ImageData loadImage(String imageUrl) {
+
+        try {
+            return ImageDataFactory.create(new URL(imageUrl));
+
+        } catch (Exception e) {
+            log.warn("이미지 로드 실패: {}", imageUrl, e);
+            return null;
+        }
     }
 }
