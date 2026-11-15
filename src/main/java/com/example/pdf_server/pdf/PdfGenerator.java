@@ -29,9 +29,12 @@ public class PdfGenerator {
 
     private static final float MM_TO_PT = 72f / 25.4f;
 
-    /** 프론트 미리보기 캔버스 기준 크기. A4/A3 용지에 이 비율로 스케일해서 출력한다. */
-    private static final float CANVAS_WIDTH = 800f;
-    private static final float CANVAS_HEIGHT = 600f;
+    /**
+     * 프론트 미리보기 캔버스 크기(고정). 프론트 값과 반드시 일치해야 함.
+     * 가로 용지: 800 x 600 / 세로 용지: 600 x 800
+     */
+    private static final float CANVAS_LONG_SIDE = 800f;
+    private static final float CANVAS_SHORT_SIDE = 600f;
 
     private static final String TYPE_IMAGE = "image";
     private static final String TYPE_TEXT = "text";
@@ -94,14 +97,19 @@ public class PdfGenerator {
         float pdfWidth = detail.getPaperwidth() * MM_TO_PT;
         float pdfHeight = detail.getPaperheight() * MM_TO_PT;
 
+        // 용지 방향에 따라 미리보기 캔버스 크기가 정해진다. (가로 800x600 / 세로 600x800)
+        boolean portrait = pdfHeight > pdfWidth;
+        float canvasWidth = portrait ? CANVAS_SHORT_SIDE : CANVAS_LONG_SIDE;
+        float canvasHeight = portrait ? CANVAS_LONG_SIDE : CANVAS_SHORT_SIDE;
+
         PdfPage page = pdfDoc.addNewPage(new PageSize(pdfWidth, pdfHeight));
 
         RenderContext ctx = new RenderContext(
                 page,
                 data,
                 pdfHeight,
-                pdfWidth / CANVAS_WIDTH,
-                pdfHeight / CANVAS_HEIGHT,
+                pdfWidth / canvasWidth,
+                pdfHeight / canvasHeight,
                 fontCache,
                 imageCache
         );
