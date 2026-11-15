@@ -1,6 +1,5 @@
 package com.example.pdf_server.pdf;
 
-
 import com.example.pdf_server.pdf.dto.FontDto;
 import com.example.pdf_server.pdf.service.dao.mssql.FontMapper;
 import com.example.pdf_server.pdf.storage.MinioStorageService;
@@ -8,7 +7,6 @@ import com.itextpdf.io.font.PdfEncodings;
 import com.itextpdf.kernel.font.PdfFont;
 import com.itextpdf.kernel.font.PdfFontFactory;
 import com.itextpdf.kernel.geom.Rectangle;
-import com.itextpdf.kernel.pdf.PdfPage;
 import com.itextpdf.kernel.pdf.canvas.PdfCanvas;
 import com.itextpdf.layout.Canvas;
 import com.itextpdf.layout.element.Paragraph;
@@ -16,314 +14,131 @@ import com.itextpdf.layout.element.Text;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class PdfTextRenderer {
 
-    private final FontMapper sytm3000Mapper;
+    private static final String DEFAULT_FONT_OBJECT = "fonts/NanumGothic.ttf";
+    private static final float DEFAULT_FONT_SIZE = 20f;
+    private static final float LEADING_RATIO = 1.2f;
 
+    private final FontMapper fontMapper;
     private final MinioStorageService minioStorageService;
 
+    /**
+     * fontFamily -> 폰트 파일 바이트. 요청 간 공유한다.
+     * MinIO 의 폰트 파일을 교체하면 재시작하거나 TTL 을 두어야 반영된다.
+     */
+    private final Map<String, byte[]> fontBytesCache = new ConcurrentHashMap<>();
 
-    public PdfTextRenderer(
-            FontMapper sytm3000Mapper,
-            MinioStorageService minioStorageService
-    ) {
-
-        this.sytm3000Mapper =
-                sytm3000Mapper;
-
-        this.minioStorageService =
-                minioStorageService;
+    public PdfTextRenderer(FontMapper fontMapper, MinioStorageService minioStorageService) {
+        this.fontMapper = fontMapper;
+        this.minioStorageService = minioStorageService;
     }
 
+    public void render(RenderContext ctx, Map<String, Object> field) throws Exception {
+        RenderContext.Box box = ctx.box(field);
 
-    public void render(
+        String value = resolveText(ctx, field);
+        PdfFont font = getFont(ctx, fontFamily(field));
 
-            PdfPage page,
+        // 폰트 크기: 글자가 납작해지지 않도록 scaleX 하나로만 곱한다.
+        float fontSize = baseFontSize(field) * ctx.scaleX();
 
-            Map<String, Object> field,
+        // 1차 줄바꿈 -> 영역에 맞게 폰트 축소 -> 2차 줄바꿈
+        String wrapped = PdfRenderUtil.wrapText(value, font, fontSize, box.width());
+        fontSize = PdfRenderUtil.getFitFontSize(wrapped, font, box.width(), box.height(), fontSize);
+        wrapped = PdfRenderUtil.wrapText(value, font, fontSize, box.width());
 
-            Map<String, Object> data,
-
-            float pdfWidth,
-
-            float pdfHeight,
-
-            float scaleX,
-
-            float scaleY
-
-    ) throws Exception {
-
-
-        String fieldName =
-                String.valueOf(
-                        field.get("fieldName")
-                );
-
-
-        float x =
-                ((Number) field.get("x"))
-                        .floatValue()
-                        * scaleX;
-
-
-        float y =
-                ((Number) field.get("y"))
-                        .floatValue()
-                        * scaleY;
-
-
-        float width =
-                ((Number) field.get("width"))
-                        .floatValue()
-                        * scaleX;
-
-
-        float height =
-                ((Number) field.get("height"))
-                        .floatValue()
-                        * scaleY;
-
-
-        /*
-         * 데이터 값
-         */
-
-        Object obj =
-                data.get(fieldName);
-
-
-        String value =
-                obj == null
-                        ? ""
-                        : obj.toString();
-
-
-        /*
-         * 기본 TEXT
-         */
-
-        if (value.isEmpty()) {
-
-            Object text =
-                    field.get("text");
-
-            if (text != null) {
-
-                value =
-                        text.toString();
-            }
-        }
-
-
-        /*
-         * 폰트 생성
-         */
-
-        String fontFamily =
-                String.valueOf(
-                        field.get("fontFamily")
-                );
-
-
-        PdfFont pdfFont =
-                createFont(
-                        fontFamily
-                );
-
-
-        /*
-         * 폰트 사이즈
-         */
-
-        float fontSize = 20;
-
-        Object fs =
-                field.get("fontSize");
-
-        if (fs != null) {
-
-            fontSize =
-                    ((Number) fs)
-                            .floatValue();
-        }
-
-        fontSize *= scaleX;
-
-
-        /*
-         * 줄바꿈
-         */
-
-        String wrapped =
-                PdfRenderUtil.wrapText(
-                        value,
-                        pdfFont,
-                        fontSize,
-                        width
-                );
-
-
-        /*
-         * 영역 맞춤
-         */
-
-        fontSize =
-                PdfRenderUtil.getFitFontSize(
-                        wrapped,
-                        pdfFont,
-                        width,
-                        height,
-                        fontSize
-                );
-
-
-        wrapped =
-                PdfRenderUtil.wrapText(
-                        value,
-                        pdfFont,
-                        fontSize,
-                        width
-                );
-
-
-        float pdfY =
-                pdfHeight
-                        - y
-                        - height;
-
-
-        Paragraph paragraph =
-                new Paragraph();
-
-
-        for (String line :
-                wrapped.split("\n")) {
-
-            paragraph.add(
-                    new Text(line)
-                            .setFont(pdfFont)
-                            .setFontSize(fontSize)
-            );
-
+        Paragraph paragraph = new Paragraph();
+        for (String line : wrapped.split("\n")) {
+            paragraph.add(new Text(line).setFont(font).setFontSize(fontSize));
             paragraph.add("\n");
         }
-
-
-        paragraph
-                .setMargin(0)
+        paragraph.setMargin(0)
                 .setPadding(0)
-                .setFixedLeading(
-                        fontSize * 1.2f
-                );
+                .setFixedLeading(fontSize * LEADING_RATIO);
 
-
-        Canvas canvas =
-                new Canvas(
-                        new PdfCanvas(page),
-                        new Rectangle(
-                                x,
-                                pdfY,
-                                width,
-                                height
-                        )
-                );
-
-
+        Canvas canvas = new Canvas(
+                new PdfCanvas(ctx.page()),
+                new Rectangle(box.x(), box.y(), box.width(), box.height())
+        );
         canvas.add(paragraph);
-
         canvas.close();
     }
 
+    /** data 값이 있으면 data, 없으면 캔버스 필드에 저장된 기본 text */
+    private String resolveText(RenderContext ctx, Map<String, Object> field) {
+        Object fieldName = field.get("fieldName");
+        Object dataValue = fieldName == null ? null : ctx.data().get(String.valueOf(fieldName));
+
+        if (dataValue != null && !dataValue.toString().isEmpty()) {
+            return dataValue.toString();
+        }
+
+        Object defaultText = field.get("text");
+        return defaultText == null ? "" : defaultText.toString();
+    }
+
+    private float baseFontSize(Map<String, Object> field) {
+        Object fontSize = field.get("fontSize");
+        return fontSize instanceof Number n ? n.floatValue() : DEFAULT_FONT_SIZE;
+    }
+
+    /** 값이 없으면 빈 문자열 -> 기본 폰트 */
+    private String fontFamily(Map<String, Object> field) {
+        Object family = field.get("fontFamily");
+        if (family == null) {
+            return "";
+        }
+        String text = family.toString();
+        return "null".equals(text) ? "" : text;
+    }
 
     /**
-     * MinIO에서 폰트를 가져와
-     * iText PdfFont로 생성
+     * 문서당 폰트 1회만 생성한다.
+     * PdfFont 는 PdfDocument 에 묶이므로 문서 단위 캐시(ctx.fontCache)에 둔다.
      */
-    private PdfFont createFont(
-            String fontFamily
-    ) throws Exception {
-
-
-        FontDto font =
-                sytm3000Mapper
-                        .selectFontByFamily(
-                                fontFamily
-                        );
-
-
-        String objectName;
-
-
-        /*
-         * DB에 등록된 폰트
-         */
-
-        if (
-                font != null
-                        &&
-                        font.getFontfilepath() != null
-                        &&
-                        !font.getFontfilepath().isBlank()
-        ) {
-
-            objectName =
-                    font.getFontfilepath();
-
+    private PdfFont getFont(RenderContext ctx, String fontFamily) throws Exception {
+        PdfFont cached = ctx.fontCache().get(fontFamily);
+        if (cached != null) {
+            return cached;
         }
 
-        /*
-         * 폰트가 없으면 기본 폰트
-         */
+        byte[] fontBytes = fontBytesCache.computeIfAbsent(fontFamily, this::downloadFont);
 
-        else {
-
-            objectName =
-                    "fonts/NanumGothic.ttf";
-        }
-
-
-        /*
-         * DB 경로가 /fonts/xxx.ttf 형태라면
-         * MinIO Object 이름으로 사용하기 위해
-         * 앞의 / 제거
-         */
-
-        if (objectName.startsWith("/upload/")) {
-
-            objectName =
-                    objectName.substring(
-                            "/upload/".length()
-                    );
-
-        }
-        else if (objectName.startsWith("/")) {
-
-            objectName =
-                    objectName.substring(1);
-        }
-
-
-        /*
-         * MinIO 다운로드
-         */
-
-        byte[] fontBytes =
-                minioStorageService.download(
-                        objectName
-                );
-
-
-        /*
-         * byte[] → iText PdfFont
-         */
-
-        return PdfFontFactory.createFont(
+        PdfFont font = PdfFontFactory.createFont(
                 fontBytes,
                 PdfEncodings.IDENTITY_H,
                 PdfFontFactory.EmbeddingStrategy.PREFER_EMBEDDED
         );
+        ctx.fontCache().put(fontFamily, font);
+        return font;
+    }
+
+    /** DB 에 등록된 폰트 경로를 찾아 MinIO 에서 내려받는다. 없으면 기본 폰트. */
+    private byte[] downloadFont(String fontFamily) {
+        try {
+            FontDto font = fontFamily.isEmpty() ? null : fontMapper.selectFontByFamily(fontFamily);
+
+            String objectName = (font != null
+                    && font.getFontfilepath() != null
+                    && !font.getFontfilepath().isBlank())
+                    ? font.getFontfilepath()
+                    : DEFAULT_FONT_OBJECT;
+
+            // DB 경로(/upload/fonts/xxx.ttf, /fonts/xxx.ttf)를 MinIO object 이름으로 변환
+            if (objectName.startsWith("/upload/")) {
+                objectName = objectName.substring("/upload/".length());
+            } else if (objectName.startsWith("/")) {
+                objectName = objectName.substring(1);
+            }
+
+            return minioStorageService.download(objectName);
+
+        } catch (Exception e) {
+            throw new PdfGenerateException("폰트 로드 실패: fontFamily=" + fontFamily, e);
+        }
     }
 }
