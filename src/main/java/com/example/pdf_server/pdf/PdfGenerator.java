@@ -30,11 +30,11 @@ public class PdfGenerator {
     private static final float MM_TO_PT = 72f / 25.4f;
 
     /**
-     * 프론트 미리보기 캔버스 크기(고정). 프론트 값과 반드시 일치해야 함.
-     * 가로 용지: 800 x 600 / 세로 용지: 600 x 800
+     * 미리보기 캔버스가 차지할 수 있는 최대 영역.
+     * 프론트 TemplateEditor 의 MAX_STAGE_W / MAX_STAGE_H 와 반드시 같아야 한다.
      */
-    private static final float CANVAS_LONG_SIDE = 800f;
-    private static final float CANVAS_SHORT_SIDE = 600f;
+    private static final float MAX_CANVAS_WIDTH = 800f;
+    private static final float MAX_CANVAS_HEIGHT = 600f;
 
     private static final String TYPE_IMAGE = "image";
     private static final String TYPE_TEXT = "text";
@@ -97,10 +97,9 @@ public class PdfGenerator {
         float pdfWidth = detail.getPaperwidth() * MM_TO_PT;
         float pdfHeight = detail.getPaperheight() * MM_TO_PT;
 
-        // 용지 방향에 따라 미리보기 캔버스 크기가 정해진다. (가로 800x600 / 세로 600x800)
-        boolean portrait = pdfHeight > pdfWidth;
-        float canvasWidth = portrait ? CANVAS_SHORT_SIDE : CANVAS_LONG_SIDE;
-        float canvasHeight = portrait ? CANVAS_LONG_SIDE : CANVAS_SHORT_SIDE;
+        // 캔버스는 용지와 같은 비율로, 800x600 안에 최대한 크게 만든다.
+        // (프론트 calcStageSize 와 같은 공식)
+        CanvasSize canvas = calcCanvasSize(detail.getPaperwidth(), detail.getPaperheight());
 
         PdfPage page = pdfDoc.addNewPage(new PageSize(pdfWidth, pdfHeight));
 
@@ -108,8 +107,8 @@ public class PdfGenerator {
                 page,
                 data,
                 pdfHeight,
-                pdfWidth / canvasWidth,
-                pdfHeight / canvasHeight,
+                pdfWidth / canvas.width(),
+                pdfHeight / canvas.height(),
                 fontCache,
                 imageCache
         );
@@ -123,6 +122,25 @@ public class PdfGenerator {
         for (Map<String, Object> field : ordered) {
             renderField(ctx, field);
         }
+    }
+
+    private record CanvasSize(float width, float height) {
+    }
+
+    /**
+     * 용지 비율(mm)로 미리보기 캔버스 크기(px)를 계산한다.
+     * 예) A4 세로 210x297 -> 424x600 / A4 가로 297x210 -> 800x566
+     * 프론트의 calcStageSize() 와 결과가 같아야 한다.
+     */
+    private CanvasSize calcCanvasSize(float paperWidth, float paperHeight) {
+        float ratio = paperWidth / paperHeight;
+
+        if (ratio >= MAX_CANVAS_WIDTH / MAX_CANVAS_HEIGHT) {
+            // 가로로 긴 용지: 가로를 꽉 채운다
+            return new CanvasSize(MAX_CANVAS_WIDTH, Math.round(MAX_CANVAS_WIDTH / ratio));
+        }
+        // 세로로 긴 용지: 세로를 꽉 채운다
+        return new CanvasSize(Math.round(MAX_CANVAS_HEIGHT * ratio), MAX_CANVAS_HEIGHT);
     }
 
     private void renderField(RenderContext ctx, Map<String, Object> field) throws Exception {

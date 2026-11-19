@@ -11,8 +11,10 @@ import com.itextpdf.kernel.pdf.canvas.PdfCanvas;
 import com.itextpdf.layout.Canvas;
 import com.itextpdf.layout.element.Paragraph;
 import com.itextpdf.layout.element.Text;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -21,44 +23,54 @@ public class PdfTextRenderer {
 
     private static final String DEFAULT_FONT_OBJECT = "fonts/NanumGothic.ttf";
     private static final float DEFAULT_FONT_SIZE = 20f;
-    private static final float LEADING_RATIO = 1.2f;
 
     private final FontMapper fontMapper;
     private final MinioStorageService minioStorageService;
 
-    /**
-     * fontFamily -> 폰트 파일 바이트. 요청 간 공유한다.
-     * MinIO 의 폰트 파일을 교체하면 재시작하거나 TTL 을 두어야 반영된다.
-     */
-    private final Map<String, byte[]> fontBytesCache = new ConcurrentHashMap<>();
+    /** 폰트 바이트 캐시 유지 시간(초). 이 시간이 지나면 MinIO 에서 다시 받는다. */
+    @Value("${pdf.font-cache-ttl-seconds:600}")
+    private long fontCacheTtlSeconds;
+
+    /** fontFamily -> 폰트 파일 바이트 + 적재 시각. 요청 간 공유한다. */
+    private final Map<String, CachedFont> fontBytesCache = new ConcurrentHashMap<>();
+
+    private record CachedFont(byte[] bytes, long loadedAtMillis) {
+    }
 
     public PdfTextRenderer(FontMapper fontMapper, MinioStorageService minioStorageService) {
         this.fontMapper = fontMapper;
         this.minioStorageService = minioStorageService;
     }
 
+    /** 폰트 파일을 교체/업로드한 직후 호출하면 즉시 반영된다. (이 서버 인스턴스 한정) */
+    public void clearFontCache() {
+        fontBytesCache.clear();
+    }
+
     public void render(RenderContext ctx, Map<String, Object> field) throws Exception {
-        RenderContext.Box box = ctx.box(field);
+        RenderContext.Box box = ctx.fittedBox(field);
 
         String value = resolveText(ctx, field);
         PdfFont font = getFont(ctx, fontFamily(field));
 
-        // 폰트 크기: 글자가 납작해지지 않도록 scaleX 하나로만 곱한다.
-        float fontSize = baseFontSize(field) * ctx.scaleX();
+        // 박스와 폰트를 같은 배율(uniformScale)로 줄이므로, 영역 맞춤 계산은
+        // 캔버스 px 기준으로 하고 결과에만 배율을 곱한다.
+        // (프론트 미리보기와 같은 규칙, 같은 값이 나온다)
+        float scale = ctx.uniformScale();
+        float fitSize = PdfRenderUtil.getFitFontSize(
+                value, font, box.width() / scale, box.height() / scale, baseFontSize(field));
 
-        // 1차 줄바꿈 -> 영역에 맞게 폰트 축소 -> 2차 줄바꿈
-        String wrapped = PdfRenderUtil.wrapText(value, font, fontSize, box.width());
-        fontSize = PdfRenderUtil.getFitFontSize(wrapped, font, box.width(), box.height(), fontSize);
-        wrapped = PdfRenderUtil.wrapText(value, font, fontSize, box.width());
+        float fontSize = fitSize * scale;
+        List<String> lines = PdfRenderUtil.wrapLines(value, font, fontSize, box.width());
 
         Paragraph paragraph = new Paragraph();
-        for (String line : wrapped.split("\n")) {
+        for (String line : lines) {
             paragraph.add(new Text(line).setFont(font).setFontSize(fontSize));
             paragraph.add("\n");
         }
         paragraph.setMargin(0)
                 .setPadding(0)
-                .setFixedLeading(fontSize * LEADING_RATIO);
+                .setFixedLeading(fontSize * PdfRenderUtil.LINE_HEIGHT_RATIO);
 
         Canvas canvas = new Canvas(
                 new PdfCanvas(ctx.page()),
@@ -106,15 +118,28 @@ public class PdfTextRenderer {
             return cached;
         }
 
-        byte[] fontBytes = fontBytesCache.computeIfAbsent(fontFamily, this::downloadFont);
-
         PdfFont font = PdfFontFactory.createFont(
-                fontBytes,
+                getFontBytes(fontFamily),
                 PdfEncodings.IDENTITY_H,
                 PdfFontFactory.EmbeddingStrategy.PREFER_EMBEDDED
         );
         ctx.fontCache().put(fontFamily, font);
         return font;
+    }
+
+    /** TTL 안이면 캐시된 바이트, 아니면 MinIO 에서 다시 받는다. */
+    private byte[] getFontBytes(String fontFamily) {
+        long now = System.currentTimeMillis();
+        long ttlMillis = fontCacheTtlSeconds * 1000L;
+
+        CachedFont cached = fontBytesCache.get(fontFamily);
+        if (cached != null && now - cached.loadedAtMillis() < ttlMillis) {
+            return cached.bytes();
+        }
+
+        byte[] bytes = downloadFont(fontFamily);
+        fontBytesCache.put(fontFamily, new CachedFont(bytes, now));
+        return bytes;
     }
 
     /** DB 에 등록된 폰트 경로를 찾아 MinIO 에서 내려받는다. 없으면 기본 폰트. */
