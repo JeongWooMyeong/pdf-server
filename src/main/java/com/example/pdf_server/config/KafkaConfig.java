@@ -10,6 +10,7 @@ import org.springframework.util.backoff.FixedBackOff;
 /*
 궁금증
 Config 로 설정하는것과 @Retryable의 차이는 뭘까?
+//kafak의 정리
  */
 @Configuration
 public class KafkaConfig {
